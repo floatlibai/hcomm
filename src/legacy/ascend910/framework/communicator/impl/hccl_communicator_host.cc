@@ -4765,8 +4765,15 @@ HcclResult HcclCommunicator::ExecOp(HcclCMDType opType, OpParam& opParam, bool i
     opParam.aclGraphZeroCopyEnable = GetConfigAclGraphZeroCopyEnable();
     bool isInGraphCaptureZeroCopy = false;
     zeroCopyAclGraph_->SetRetryEnable(retryEnable_);
-    isInGraphCaptureZeroCopy = zeroCopyAclGraph_->SetAclGraphZeroCopyMode(
-        deviceType_, opType, opParam, implAlg_.get(), cclBufferManager_.GetOutCCLbufferSize());
+#ifdef HCOMM_ROOT_SLOTS
+    // A zero-copy graph binds the peer import to the application's input.
+    // Reconnect owns only CCL windows. Keep both generations on those windows.
+    if (!(opParam.isCapture && hcomm_snapshot::Enabled()))
+#endif
+    {
+        isInGraphCaptureZeroCopy = zeroCopyAclGraph_->SetAclGraphZeroCopyMode(
+            deviceType_, opType, opParam, implAlg_.get(), cclBufferManager_.GetOutCCLbufferSize());
+    }
     if (isInGraphCaptureZeroCopy && userRankSize_ > 1) {
         CHK_RET(CreateCommCCLbuffer());
     }
@@ -4882,7 +4889,12 @@ HcclResult HcclCommunicator::ExecOp(HcclCMDType opType, OpParam& opParam, bool i
 #ifdef HCOMM_ROOT_SLOTS
         if (hcomm_snapshot::Enabled() && opParam.isCapture && selectAivAlg) {
             const std::lock_guard<std::mutex> guard(hcomm_snapshot::planMutex);
-            hcomm_snapshot::plans.at(this).at(newTag).info = resMap_[newTag].aivCommInfoMem;
+            const auto& table = resMap_[newTag].aivCommInfoMem;
+            HCCL_RUN_INFO("AIV graph plan %s, table bytes %llu", algName.c_str(), table.size());
+            if (table.ptr() == nullptr) {
+                return HCCL_E_NOT_SUPPORT;
+            }
+            hcomm_snapshot::plans.at(this).at(newTag).info = table;
         }
 #endif
 

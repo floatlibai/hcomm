@@ -286,7 +286,7 @@ if(HCOMM_ROOT_SLOTS)
         "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/communicator/impl/hccl_communicator.cc"
         PROPERTIES COMPILE_DEFINITIONS HCOMM_ROOT_SLOTS INCLUDE_DIRECTORIES "${_slots}")
     file(READ "${HCOMM_VERSION_SCRIPT}" _symbols)
-    string(REPLACE "\nlocal:" "\n    HcommSnapshotEnable;\n    HcommSnapshotDetach;\n    HcommSnapshotRestore;\nlocal:" _symbols "${_symbols}")
+    string(REPLACE "\nlocal:" "\n    HcommSnapshotEnabled;\n    HcommSnapshotEnable;\n    HcommSnapshotDetach;\n    HcommSnapshotRestore;\nlocal:" _symbols "${_symbols}")
     set(HCOMM_VERSION_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/hcomm_snapshot.map")
     file(WRITE "${HCOMM_VERSION_SCRIPT}" "${_symbols}")
 endif()

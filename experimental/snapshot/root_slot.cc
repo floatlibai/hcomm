@@ -226,3 +226,8 @@ extern "C" __attribute__((visibility("default"))) HcclResult HcommSnapshotRestor
         return HCCL_E_INTERNAL;
     }
 }
+
+extern "C" __attribute__((visibility("default"))) bool HcommSnapshotEnabled()
+{
+    return hcomm_snapshot::Enabled();
+}
