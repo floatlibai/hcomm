@@ -282,6 +282,8 @@ if(HCOMM_ROOT_SLOTS)
     target_sources(hcomm PRIVATE "${_slots}/root_slot.cc")
     set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/op_base/src/op_base_host.cc"
         "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/op_base/src/op_base.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/communicator/impl/hccl_communicator_host.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/communicator/impl/hccl_communicator.cc"
         PROPERTIES COMPILE_DEFINITIONS HCOMM_ROOT_SLOTS INCLUDE_DIRECTORIES "${_slots}")
     file(READ "${HCOMM_VERSION_SCRIPT}" _symbols)
     string(REPLACE "\nlocal:" "\n    HcommSnapshotEnable;\n    HcommSnapshotDetach;\n    HcommSnapshotRestore;\nlocal:" _symbols "${_symbols}")

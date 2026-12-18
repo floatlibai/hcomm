@@ -30,10 +30,15 @@ struct RootSlot {
     uint32_t rank;
     HcclComm address;
     std::weak_ptr<void> live;
+    std::shared_ptr<void> graph;
+    std::function<HcclResult()> reconnect;
+    HcclResult graphStatus = HCCL_SUCCESS;
     std::function<HcclResult(const HcclRootInfo&, HcclComm*)> rebuild;
 };
 
 bool Enabled();
+std::shared_ptr<RootSlot> ClosingSlot();
+std::shared_ptr<void> CreateGraphState();
 std::pair<std::unique_lock<std::mutex>, bool> AcquireQueryGuard();
 bool Register(const std::shared_ptr<RootSlot>& slot);
 std::shared_ptr<RootSlot> RestoringSlot();

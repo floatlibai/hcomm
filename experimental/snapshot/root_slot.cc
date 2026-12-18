@@ -35,6 +35,7 @@ Registry& GetRegistry()
 }
 
 thread_local std::shared_ptr<RootSlot> target;
+thread_local std::shared_ptr<RootSlot> closing;
 
 void Publish(Phase phase)
 {
@@ -65,9 +66,19 @@ HcclResult Reopen(const std::shared_ptr<RootSlot>& slot, HcommExchangeRoot excha
     if (ret != HCCL_SUCCESS) {
         return ret;
     }
-    return (restored == slot->address && !slot->live.expired()) ? HCCL_SUCCESS : HCCL_E_INTERNAL;
+    if (restored != slot->address || slot->live.expired()) {
+        return HCCL_E_INTERNAL;
+    }
+    auto reconnect = std::move(slot->reconnect);
+    slot->reconnect = nullptr;
+    return reconnect ? reconnect() : HCCL_SUCCESS;
 }
 } // namespace
+
+std::shared_ptr<RootSlot> ClosingSlot()
+{
+    return closing;
+}
 
 bool Enabled()
 {
@@ -136,7 +147,13 @@ HcclResult Detach(uint32_t* count)
         }
     }
     for (const auto& slot : reg.saved) {
+        slot->graph = CreateGraphState();
+        closing = slot;
         auto ret = HcclCommDestroy(slot->address);
+        closing.reset();
+        if (ret == HCCL_SUCCESS) {
+            ret = slot->graphStatus;
+        }
         if (ret != HCCL_SUCCESS || !slot->live.expired()) {
             Publish(Phase::FAILED);
             return ret == HCCL_SUCCESS ? HCCL_E_AGAIN : ret;
@@ -164,6 +181,7 @@ extern "C" __attribute__((visibility("default"))) HcclResult HcommSnapshotDetach
     try {
         return Detach(count);
     } catch (...) {
+        closing.reset();
         Publish(Phase::FAILED);
         return HCCL_E_INTERNAL;
     }
