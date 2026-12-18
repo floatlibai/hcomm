@@ -63,6 +63,7 @@ struct Plan {
     std::string algorithm;
     hccl::OpParam param;
     bool useAiv;
+    hccl::DeviceMem info;
 };
 
 using Plans = std::map<std::string, Plan>;
@@ -71,6 +72,10 @@ static std::map<const void*, Plans> plans;
 
 struct GraphState {
     Plans capture;
+    hccl::DeviceMem ccl;
+    hccl::DeviceMem aivIn;
+    hccl::DeviceMem aivOut;
+    std::vector<hccl::DeviceMem> infoOwners;
     hccl::DeviceMem context;
     hccl::DeviceMem order;
     std::array<std::shared_ptr<hccl::LocalNotify>, 4> signals;
@@ -384,6 +389,14 @@ HcclCommunicator::~HcclCommunicator()
             hcomm_snapshot::plans.erase(it);
         }
     }
+    if (slot && !aivOffloadCommInfoMem_.empty()) {
+        auto state = std::static_pointer_cast<hcomm_snapshot::GraphState>(slot->graph);
+        state->infoOwners.swap(aivOffloadCommInfoMem_);
+        state->ccl = std::move(cclBufferManager_.GetCommCCLBuffer());
+        state->aivIn = std::move(cclBufferManager_.GetInAivOffloadbuffer());
+        state->aivOut = std::move(cclBufferManager_.GetOutAivOffloadbuffer());
+        HCCL_RUN_INFO("Retaining %zu captured AIV tables", state->infoOwners.size());
+    }
     if (slot && localAiCpuOpNotify_[static_cast<u32>(AicpuLocalNotifyIdx::ORDER_INDEX_ACLGRAPH_0)]) {
         auto state = std::static_pointer_cast<hcomm_snapshot::GraphState>(slot->graph);
         state->context = std::move(opResDevicePara_);
@@ -503,6 +516,14 @@ HcclResult HcclCommunicator::Init(HcclCommParams& params, const RankTable_t& ran
             for (size_t i = 0; i < state->signals.size(); ++i) {
                 localAiCpuOpNotify_[static_cast<u32>(CAPTURE_SIGNALS[i])] = std::move(state->signals[i]);
             }
+        }
+        if (!state->infoOwners.empty()) {
+            aivOffloadCommInfoMem_.swap(state->infoOwners);
+            cclBufferManager_.GetCommCCLBuffer() = std::move(state->ccl);
+            cclBufferManager_.GetInAivOffloadbuffer() = std::move(state->aivIn);
+            cclBufferManager_.GetOutAivOffloadbuffer() = std::move(state->aivOut);
+        }
+        if (opResDevicePara_.ptr() != nullptr || !aivOffloadCommInfoMem_.empty()) {
             slot->reconnect = [this, state]() -> HcclResult {
                 // Acquire remote links under the original capture tags before
                 // returning the communicator. Do not execute any collective.
@@ -518,10 +539,33 @@ HcclResult HcclCommunicator::Init(HcclCommParams& params, const RankTable_t& ran
                     auto restoredTag = item.first;
                     InsertNewTagToTagMap(restoredTag, op.tag);
                     HCCL_RUN_INFO("Restoring capture transport for %s", item.first.c_str());
+                    if (item.second.useAiv) {
+                        const auto& plan = item.second;
+                        auto algorithm = implAlg_->GetAlgOperator(op.opType);
+                        CHK_SMART_PTR_NULL(algorithm);
+                        AlgResourceRequest request;
+                        CHK_RET(algorithm->CalcResRequest(plan.algorithm, op, request));
+                        auto& response = resMap_[item.first];
+                        const auto numOwners = aivOffloadCommInfoMem_.size();
+                        CHK_RET(AllocAlgResource(item.first, op.opType, op, request, response, true));
+                        if (!plan.info.ptr() || aivOffloadCommInfoMem_.size() != numOwners + 1 ||
+                            plan.info.size() != response.aivCommInfoMem.size()) {
+                            return HCCL_E_NOT_SUPPORT;
+                        }
+                        // Captured arguments hold the original table address. Refill
+                        // it with the newly imported peer windows before replay.
+                        response.aivCommInfoMem = plan.info;
+                        aivOffloadCommInfoMem_.pop_back();
+                        CHK_RET(algorithm->PrepareCommInfoToDevice(plan.algorithm, response));
+                        CHK_RET(RegisterToHeartBeat());
+                        continue;
+                    }
                     CHK_RET(AllocComResource(item.first, item.second.algorithm, op.opType, op, initStream.ptr(),
                                              item.second.useAiv));
                 }
-                CHK_RET(SetAicpuUnfoldFlag());
+                if (isContextLaunched_) {
+                    CHK_RET(SetAicpuUnfoldFlag());
+                }
                 const std::lock_guard<std::mutex> guard(hcomm_snapshot::planMutex);
                 hcomm_snapshot::plans[this].swap(state->capture);
                 return HCCL_SUCCESS;
@@ -4805,14 +4849,14 @@ HcclResult HcclCommunicator::ExecOp(HcclCMDType opType, OpParam& opParam, bool i
     // aiv算法不需要申请host和device侧的从流
     bool selectAivAlg = algDesc.isAivMode;
 #ifdef HCOMM_ROOT_SLOTS
-    if (hcomm_snapshot::Enabled() && opParam.isCapture && opParam.aicpuUnfoldMode && !selectAivAlg) {
+    if (hcomm_snapshot::Enabled() && opParam.isCapture && (opParam.aicpuUnfoldMode || selectAivAlg)) {
         // Only fixed-length collectives have no caller-owned host arrays.
         if (opParam.isZeroCopy || opParam.supportSymmetricMemory ||
             (opType != HcclCMDType::HCCL_CMD_ALLREDUCE && opType != HcclCMDType::HCCL_CMD_ALLGATHER &&
              opType != HcclCMDType::HCCL_CMD_REDUCE_SCATTER)) {
             return HCCL_E_NOT_SUPPORT;
         }
-        hcomm_snapshot::Plan saved{algName, opParam, selectAivAlg};
+        hcomm_snapshot::Plan saved{algName, opParam, selectAivAlg, DeviceMem()};
         saved.param.stream = Stream();
         saved.param.opBaseAtraceInfo = nullptr;
         const std::lock_guard<std::mutex> guard(hcomm_snapshot::planMutex);
@@ -4835,6 +4879,12 @@ HcclResult HcclCommunicator::ExecOp(HcclCMDType opType, OpParam& opParam, bool i
 
         // 对于91093超节点内aiv跨机通信算子，将不同机的CCLbuffer地址存在约定好的aiv将读取的HBM位置
         CHK_RET(algOperator->PrepareCommInfoToDevice(algName, resMap_[newTag]));
+#ifdef HCOMM_ROOT_SLOTS
+        if (hcomm_snapshot::Enabled() && opParam.isCapture && selectAivAlg) {
+            const std::lock_guard<std::mutex> guard(hcomm_snapshot::planMutex);
+            hcomm_snapshot::plans.at(this).at(newTag).info = resMap_[newTag].aivCommInfoMem;
+        }
+#endif
 
         if (!isHaveCpuRank_) {
             if (isUseRankPort_) {
