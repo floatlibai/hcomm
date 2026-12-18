@@ -15,6 +15,9 @@
 #include <condition_variable>
 #include <vector>
 #include <hccl/hccl_comm.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 
 namespace hcomm_snapshot {
 namespace {
@@ -208,6 +211,13 @@ extern "C" __attribute__((visibility("default"))) HcclResult HcommSnapshotRestor
             }
         }
         reg.saved.clear();
+#if defined(__GLIBC__)
+        // Reconnect creates and retires large temporary buffers on different
+        // transport threads. Trim idle arenas once per process while callers
+        // are still quiescent. This affects the entire process, only when
+        // the application has explicitly enabled the snapshot extension.
+        (void)malloc_trim(0);
+#endif
         Publish(Phase::READY);
         return HCCL_SUCCESS;
     } catch (...) {
