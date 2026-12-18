@@ -70,8 +70,21 @@ using Plans = std::map<std::string, Plan>;
 static std::mutex planMutex;
 static std::map<const void*, Plans> plans;
 
+// Tiling requests are made before graph capture. Only own the scalar request,
+// never the tiling buffer, stream or temporary AllToAll count arrays.
+struct TilingRequest {
+    std::string config;
+    std::string tag;
+    HcclCMDType type;
+    HcclReduceOp reduce;
+};
+using TilingRequests = std::map<std::string, TilingRequest>;
+static std::map<const void*, TilingRequests> tiling;
+
 struct GraphState {
     Plans capture;
+    TilingRequests requests;
+    u64 window = 0;
     hccl::DeviceMem ccl;
     hccl::DeviceMem aivIn;
     hccl::DeviceMem aivOut;
@@ -388,6 +401,19 @@ HcclCommunicator::~HcclCommunicator()
             }
             hcomm_snapshot::plans.erase(it);
         }
+        auto resources = hcomm_snapshot::tiling.find(this);
+        if (resources != hcomm_snapshot::tiling.end()) {
+            if (slot) {
+                auto state = std::static_pointer_cast<hcomm_snapshot::GraphState>(slot->graph);
+                state->requests.swap(resources->second);
+                state->window = opResPara_.winSize;
+                if (!state->window || !opResDevicePara_.ptr() || !userMemMap_.empty()) {
+                    slot->graphStatus = HCCL_E_NOT_SUPPORT;
+                }
+                state->context = std::move(opResDevicePara_);
+            }
+            hcomm_snapshot::tiling.erase(resources);
+        }
     }
     if (slot && !aivOffloadCommInfoMem_.empty()) {
         auto state = std::static_pointer_cast<hcomm_snapshot::GraphState>(slot->graph);
@@ -399,7 +425,9 @@ HcclCommunicator::~HcclCommunicator()
     }
     if (slot && localAiCpuOpNotify_[static_cast<u32>(AicpuLocalNotifyIdx::ORDER_INDEX_ACLGRAPH_0)]) {
         auto state = std::static_pointer_cast<hcomm_snapshot::GraphState>(slot->graph);
-        state->context = std::move(opResDevicePara_);
+        if (!state->context.ptr()) {
+            state->context = std::move(opResDevicePara_);
+        }
         state->order = std::move(aicpuOrderNotifyAddr_);
         state->binary = std::exchange(binHandle_, nullptr);
         for (size_t i = 0; i < state->signals.size(); ++i) {
@@ -527,12 +555,31 @@ HcclResult HcclCommunicator::Init(HcclCommParams& params, const RankTable_t& ran
             slot->reconnect = [this, state]() -> HcclResult {
                 // Acquire remote links under the original capture tags before
                 // returning the communicator. Do not execute any collective.
-                if (state->capture.empty()) {
+                if (state->capture.empty() && state->requests.empty()) {
                     return HCCL_E_NOT_SUPPORT;
                 }
                 CHK_RET(CreateCommCCLbuffer());
                 Stream initStream(StreamType::STREAM_TYPE_ONLINE);
                 CHK_PTR_NULL(initStream.ptr());
+                // A captured MC2 kernel looks up its remote windows via this
+                // exact device address even when no collective was captured.
+                for (const auto& entry : state->requests) {
+                    const auto& saved = entry.second;
+                    OpParam op;
+                    op.tag = saved.tag;
+                    op.stream = initStream;
+                    op.reduceType = saved.reduce;
+                    op.syncMode = SyncMode::DEFAULT_TIMEWAITSYNCMODE;
+                    op.aicpuUnfoldMode = true;
+                    op.opType = saved.type;
+                    auto context = opResDevicePara_.ptr();
+                    CHK_RET(AllocComResourceByTiling(saved.config, &op));
+                    if (context != opResDevicePara_.ptr() || state->window != opResPara_.winSize
+                        || resMap_.find(entry.first) == resMap_.end()) {
+                        return HCCL_E_NOT_SUPPORT;
+                    }
+                    HCCL_RUN_INFO("Reconnected MC2 tiling %s, window %llu", entry.first.c_str(), state->window);
+                }
                 for (const auto& item : state->capture) {
                     auto op = item.second.param;
                     op.stream = initStream;
@@ -7520,6 +7567,16 @@ HcclResult HcclCommunicator::AllocComResourceByTiling(const string& algConfig, v
     // MC2算子不需要申请host侧的从流
     bool isNeedHostSlaveStream = false;
     CHK_RET(AllocComResource(newTag, algName, opParam.opType, opParam, opParam.stream.ptr(), isNeedHostSlaveStream));
+#ifdef HCOMM_ROOT_SLOTS
+    if (hcomm_snapshot::Enabled() && deviceType_ == DevType::DEV_TYPE_910_93) {
+        if (!userMemMap_.empty() || opParam.opType == HcclCMDType::HCCL_CMD_BATCH_WRITE) {
+            return HCCL_E_NOT_SUPPORT;
+        }
+        const std::lock_guard<std::mutex> guard(hcomm_snapshot::planMutex);
+        hcomm_snapshot::tiling[this].emplace(
+            newTag, hcomm_snapshot::TilingRequest{algConfig, opParam.tag, opParam.opType, opParam.reduceType});
+    }
+#endif
     return HCCL_SUCCESS;
 }
 
