@@ -276,6 +276,20 @@ if(ENABLE_EXPERIMENTAL)
         "${CMAKE_CURRENT_LIST_DIR}/hcomm.map"
         "${CMAKE_CURRENT_LIST_DIR}/hcomm_experimental_extra.map")
 endif()
+option(HCOMM_ROOT_SLOTS "Experiment with stable single-device root communicator slots" OFF)
+if(HCOMM_ROOT_SLOTS)
+    set(_slots "${CMAKE_CURRENT_LIST_DIR}/../experimental/snapshot")
+    target_sources(hcomm PRIVATE "${_slots}/root_slot.cc")
+    set_source_files_properties("${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/op_base/src/op_base_host.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/op_base/src/op_base.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/communicator/impl/hccl_communicator_host.cc"
+        "${CMAKE_CURRENT_LIST_DIR}/legacy/ascend910/framework/communicator/impl/hccl_communicator.cc"
+        PROPERTIES COMPILE_DEFINITIONS HCOMM_ROOT_SLOTS INCLUDE_DIRECTORIES "${_slots}")
+    file(READ "${HCOMM_VERSION_SCRIPT}" _symbols)
+    string(REPLACE "\nlocal:" "\n    HcommSnapshotEnabled;\n    HcommSnapshotEnable;\n    HcommSnapshotDetach;\n    HcommSnapshotRestore;\nlocal:" _symbols "${_symbols}")
+    set(HCOMM_VERSION_SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/hcomm_snapshot.map")
+    file(WRITE "${HCOMM_VERSION_SCRIPT}" "${_symbols}")
+endif()
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     target_link_options(hcomm PRIVATE "-Wl,--version-script=${HCOMM_VERSION_SCRIPT}")
     set_property(TARGET hcomm APPEND PROPERTY LINK_DEPENDS "${HCOMM_VERSION_SCRIPT}")

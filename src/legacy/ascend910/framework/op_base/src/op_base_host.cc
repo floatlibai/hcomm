@@ -24,6 +24,9 @@
 #include "adapter_rts_common.h"
 #include "error_codes/rt_error_codes.h"
 #include "op_base.h"
+#ifdef HCOMM_ROOT_SLOTS
+#include "root_slot.h"
+#endif
 #include "hccl_group.h"
 #include "hcom_common.h"
 #include "coll_comm_mgr.h"
@@ -969,9 +972,13 @@ HcclResult InitCommRootInfo(
 
     do {
         RankConsistentcyChecker::GetInstance().SetCheckCannVersionSwitch(true); // 打开CANN软件版本校验开关
+#ifdef HCOMM_ROOT_SLOTS
+        pComm = hcomm_snapshot::MakeRoot<hccl::hcclComm>(nRanks, rank, rootHandle, commConfig, isScalable, InitCommRootInfo);
+#else
         pComm.reset(new hccl::hcclComm(
             commConfig.GetConfigBufferSize(), commConfig.GetConfigBufferSize(), commIdentifier,
             commConfig.GetConfigBufferName()));
+#endif
         CHK_SMART_PTR_NULL(pComm);
 
         std::shared_ptr<TopoInfoDetect> topoDetectAgent;

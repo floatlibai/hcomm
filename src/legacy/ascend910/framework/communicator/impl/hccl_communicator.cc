@@ -98,7 +98,12 @@ HcclResult HcclCommunicator::InitOpResPara()
         // A2单边通信域在非aicpu展开场景下不初始化host与device侧的数据同步内存
         return HCCL_SUCCESS;
     }
-    CHK_RET(CreateWorkSpace(sizeof(HcclOpResParam), opResDevicePara_));
+#ifdef HCOMM_ROOT_SLOTS
+    if (opResDevicePara_.ptr() == nullptr)
+#endif
+    {
+        CHK_RET(CreateWorkSpace(sizeof(HcclOpResParam), opResDevicePara_));
+    }
 
     opResDeviceParaPtr_ = static_cast<HcclOpResParam*>(opResDevicePara_.ptr());
 

@@ -15,6 +15,10 @@
 #include "coll_alg_exec_registry.h"
 #include "coll_alg_operator.h"
 
+// Optional callback from the host framework. Standalone and device builds
+// keep their normal selection when the snapshot facility is absent.
+extern "C" bool HcommSnapshotEnabled() __attribute__((weak));
+
 namespace hccl {
 using namespace std;
 constexpr float GB2B = 1024 * 1024 * 1024;
@@ -150,6 +154,17 @@ HcclResult CollAlgOperator::SelectAlg(
         CHK_RET(SelectAlg(tag, param, algName, newTag, limit));
     } else {
         CHK_RET(SelectAlg(tag, param, algName, newTag));
+    }
+
+    // Small mesh variants embed peer addresses in captured arguments.
+    // The A3 table variants can replace imports without changing graph args.
+    if (param.isCapture && deviceType_ == DevType::DEV_TYPE_910_93 &&
+        HcommSnapshotEnabled != nullptr && HcommSnapshotEnabled()) {
+        if (algName == "AllGatherMeshAivSmallCountExecutor" || algName == "AllGatherMeshAivExecutor") {
+            algName = "AllGatherMeshAivFor91093Executor";
+        } else if (algName == "ReduceScatterMeshAivSmallCountExecutor" || algName == "ReduceScatterMeshAivExecutor") {
+            algName = "ReduceScatterMeshAivFor91093Executor";
+        }
     }
 
     // 非AIV算法提前返回, 采用兜底Executor

@@ -9,6 +9,9 @@
  */
 
 #include "op_base.h"
+#ifdef HCOMM_ROOT_SLOTS
+#include "root_slot.h"
+#endif
 #include "dpu_comm_dfx.h"
 #include <algorithm>
 #include <future>
@@ -4157,6 +4160,12 @@ HcclResult HcclGetCommAsyncError(HcclComm comm, HcclResult* asyncError)
     HCCLV2_FUNC_RUN(HcclGetCommAsyncErrorV2());
 #endif
     hccl::hcclComm* hcclComm = static_cast<hccl::hcclComm*>(comm);
+#ifdef HCOMM_ROOT_SLOTS
+    auto guard = hcomm_snapshot::AcquireQueryGuard();
+    if (!guard.second) {
+        return HCCL_E_UNAVAIL;
+    }
+#endif
     CHK_RET(hcclComm->CommCheckErrorCqe(*asyncError));
     if (*asyncError == HCCL_SUCCESS) {
         CHK_RET(hcclComm->CommCheckOpInconsistentError(*asyncError));
